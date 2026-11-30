@@ -1,0 +1,17 @@
+# pin the operator toolchain and Google Cloud project for the shared OpenTofu root
+[tools]
+# gcloud's installer imports sibling modules that the app's PYTHONSAFEPATH=1 hides
+# https://docs.python.org/3/using/cmdline.html#envvar-PYTHONSAFEPATH
+gcloud = { version = "latest", install_env = { PYTHONSAFEPATH = "" } }
+opentofu = "latest"
+# the known_hosts parser is pending upstream release: https://github.com/kellyjonbrazil/jc/pull/915
+"pypi:git+https://github.com/iloveitaly/jc.git" = "b391997aa6a0b9b1cbd278048e5989d609777fe4"
+
+[env]
+# isolate gcloud CLI + ADC state for this repo from personal ~/.config/gcloud (populated by `just setup`)
+CLOUDSDK_CONFIG = "{{env.HOME}}/.config/gcloud-acme"
+# pin gcloud CLI commands (and serve as the target account/project for `just setup`); Terraform/ADC ignore these
+CLOUDSDK_CORE_ACCOUNT = "devops@example.com"
+CLOUDSDK_CORE_PROJECT = "acme"
+# the Google provider looks up ADC independently of CLOUDSDK_CONFIG
+GOOGLE_APPLICATION_CREDENTIALS = "{{env.HOME}}/.config/gcloud-acme/application_default_credentials.json"

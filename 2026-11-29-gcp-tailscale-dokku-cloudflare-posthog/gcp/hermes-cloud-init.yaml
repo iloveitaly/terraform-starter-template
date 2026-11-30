@@ -1,0 +1,27 @@
+#cloud-config
+# append to the shared cloud-init package list rather than replacing it
+merge_how: "list(append)+dict(no_replace,recurse_list)+str()"
+
+packages:
+  - git
+  - libatomic1
+
+# create non-sudo Hermes accounts; keep default so the OS default user is preserved
+# https://hermes-agent.nousresearch.com/docs/getting-started/installation#non-sudo--system-service-user-installs
+# cloud-init clean --reboot reruns cc_ssh, which replaces SSH host keys when ssh_deletekeys is true (the default)
+users:
+  - default
+  - name: ${hermes_internal_username}
+    gecos: Hermes Agent
+    shell: /bin/bash
+    homedir: /home/${hermes_internal_username}
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ${jsonencode(agent_public_key)}
+  - name: ${hermes_external_username}
+    gecos: Hermes External
+    shell: /bin/bash
+    homedir: /home/${hermes_external_username}
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ${jsonencode(agent_public_key)}

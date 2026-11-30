@@ -1,0 +1,253 @@
+{
+  "sources": {
+    "dokku_source": {
+      "type": "docker_logs"
+    }
+  },
+  "transforms": {
+    "dokku_base_parser": {
+      "type": "remap",
+      "inputs": [
+        "dokku_source"
+      ],
+      "source": ${jsonencode(<<-VRL
+        .dokku = del(.)
+        .timestamp = del(.dokku.timestamp)
+        .message = del(.dokku.message)
+        .platform = "Dokku"
+
+        # Dynamically extract the service name from Dokku labels
+        .service_name = "dokku-service"
+        if exists(.dokku.label."com.dokku.app-name") {
+          .service_name = to_string!(.dokku.label."com.dokku.app-name")
+        } else if exists(.dokku.label."dokku.app.name") {
+          .service_name = to_string!(.dokku.label."dokku.app.name")
+        } else if exists(.dokku.label."com.dokku.service-name") {
+          .service_name = to_string!(.dokku.label."com.dokku.service-name")
+        } else if exists(.dokku.label."dokku.service.name") {
+          .service_name = to_string!(.dokku.label."dokku.service.name")
+        } else if exists(.dokku.container_name) {
+          .service_name = replace(to_string!(.dokku.container_name), "/", "")
+        }
+
+        # POSTGRES PARSING
+        .postgres = parse_regex(.message, r'^(?P<dt>\d+-\d+-\d+ \d+:\d+:\d+\.\d+ \S+) \[(?P<pid>\d+)\] (?:(?:(?P<username>\S+)@(?P<database>\S+))?\s*(?P<level>\w+):\s*(?P<message>.*))?') ?? {}
+        if .postgres != {} {
+          .platform = "PostgreSQL"
+          if exists(.postgres.pid) { .postgres.pid = to_int!(.postgres.pid) }
+          if exists(.postgres.level) { .level = downcase!(del(.postgres.level)) }
+          if exists(.postgres.message) { .message = del(.postgres.message) }
+          if exists(.postgres.dt) {
+            parsed_dt = to_string(.postgres.dt)
+            if !ends_with(parsed_dt, " UTC") {
+              .postgres.local_date_time = del(.postgres.dt)
+            } else {
+              .timestamp = del(.postgres.dt)
+            }
+          }
+        } else {
+          del(.postgres)
+        }
+
+        # REDIS PARSING
+        .redis = parse_regex(.message, r'^(?P<pid>\d+):(?P<role_char>\w)\s+(?P<dt>\d+ \w+ \d+ \d{2}:\d{2}:\d{2}.\d+) (?P<level_symbol>.) (?P<message>.*)') ?? parse_regex(.message, r'^(?P<pid>\d+):(?P<role>\S+) \((?P<unix_timestamp>\d+)\) (?P<message>.*)') ?? {}
+        if .redis != {} {
+          .platform = "Redis"
+          if .redis.role_char == "M" { .redis.role = "master" }
+          else if .redis.role_char == "S" { .redis.role = "slave" }
+          else if .redis.role_char == "C" { .redis.role = "RDB/AOF writing child" }
+          else if .redis.role_char == "X" { .redis.role = "sentinel" }
+
+          if .redis.level_symbol == "." { .level = "debug" }
+          else if .redis.level_symbol == "-" { .level = "verbose" }
+          else if .redis.level_symbol == "*" { .level = "notice" }
+          else if .redis.level_symbol == "#" { .level = "warning" }
+
+          .redis.pid = to_int(.redis.pid) ?? null
+          if exists(.redis.dt) {
+            .timestamp = format_timestamp!(parse_timestamp(del(.redis.dt), "%d %b %Y %T%.f") ?? now(), "%+")
+          } else if exists(.redis.unix_timestamp) {
+            .timestamp = format_timestamp!(from_unix_timestamp(to_int!(del(.redis.unix_timestamp))) ?? now(), "%+")
+          }
+          .message = del(.redis.message)
+        } else {
+          del(.redis)
+        }
+
+        # JSON PARSING (For your App's structured logs)
+        .parsed_json = object(parse_json(string(.message) ?? "") ?? null) ?? {}
+        if .parsed_json != {} {
+          app_level = strip_whitespace(string(.parsed_json.level) ?? "")
+          if app_level != "" {
+            .level = downcase(app_level)
+          }
+
+          # Prioritize the app's internal timestamp over the Docker timestamp
+          app_timestamp = parse_timestamp(string(.parsed_json.timestamp) ?? "", "%+") ?? null
+          if app_timestamp != null {
+            .timestamp = app_timestamp
+          }
+
+          # Prioritize the 'event' field from your app logs as the main display text
+          event = strip_whitespace(string(.parsed_json.event) ?? "")
+          .message = if event != "" { event } else { string(.parsed_json.message) ?? .message }
+
+          if includes(["httpx", "httpx2"], .parsed_json.logger) {
+            # httpx logs the response status inside its request summary
+            request = parse_regex(.message, r'^HTTP Request: (?P<method>\S+) (?P<url>\S+) "HTTP/\S+ (?P<status_code>[0-9]{3})(?: [^"]*)?"$') ?? {}
+            if request != {} {
+              request.status_code = to_int!(request.status_code)
+              .parsed_json = merge(request, .parsed_json)
+            }
+          }
+        }
+
+        .level = string(.level) ?? "info"
+        VRL
+      )}
+    },
+    "betterstack_envelope": {
+      "type": "remap",
+      "inputs": [
+        "dokku_base_parser"
+      ],
+      "source": ${jsonencode(<<-VRL
+        # Merge your app's inner JSON to the root so Better Stack makes it searchable
+        parsed = object!(del(.parsed_json))
+        . = merge(parsed, .)
+        VRL
+      )}
+    },
+    "posthog_envelope": {
+      "type": "remap",
+      "inputs": [
+        "dokku_base_parser"
+      ],
+      "source": ${jsonencode(<<-VRL
+        level_text = string!(.level)
+        severity_number = if level_text == "trace" {
+          1
+        } else if starts_with(level_text, "debug") {
+          5
+        } else if includes(["warn", "warning"], level_text) {
+          13
+        } else if includes(["error", "err"], level_text) {
+          17
+        } else if includes(["fatal", "crit", "critical", "emerg", "alert"], level_text) {
+          21
+        } else {
+          9
+        }
+
+        ts = timestamp(.timestamp) ?? parse_timestamp(string(.timestamp) ?? "", "%+") ?? now()
+        time_ns = to_string(to_unix_timestamp(ts, unit: "nanoseconds"))
+        body_text = string(.message) ?? encode_json(.)
+
+        # structlog can emit a single exception object, an array of chained exceptions, or text
+        exception = .parsed_json.exception
+        exception_summary = if is_array(exception) { exception[0] } else { exception }
+        exception_details = if is_object(exception) || is_array(exception) { encode_json(exception) }
+
+        # Map your specific app log attributes for PostHog filtering
+        postgres = if exists(.postgres) { encode_json(.postgres) }
+        redis = if exists(.redis) { encode_json(.redis) }
+        app_code = if .parsed_json.code != null { to_string(.parsed_json.code) ?? null }
+        text_fields = {
+          "platform": .platform,
+          "dokku": encode_json(.dokku),
+          "postgres": postgres,
+          "redis": redis,
+          "route": .parsed_json.route,
+          "http.method": .parsed_json.method,
+          "http.path": .parsed_json.path,
+          "http.query": .parsed_json.query,
+          "http.url": .parsed_json.url,
+          "request.id": .parsed_json."X-Request-ID",
+          "client.ip": .parsed_json.client_ip,
+          "app.code": app_code,
+          "logger": .parsed_json.logger,
+          "exception.type": string(exception_summary.exception) ?? string(exception_summary.exc_type) ?? null,
+          "exception.message": string(exception_summary.message) ?? string(exception_summary.exc_value) ?? null,
+          "exception.stacktrace": string(exception) ?? null,
+          "exception.details": exception_details
+        }
+        int_fields = {
+          "http.status": .parsed_json.status,
+          "http.status_code": .parsed_json.status_code,
+          "http.duration_ms": .parsed_json.time
+        }
+
+        attrs = []
+        for_each(text_fields) -> |key, value| {
+          if is_string(value) {
+            attrs = push(attrs, {"key": key, "value": {"stringValue": value}})
+          }
+        }
+        for_each(int_fields) -> |key, value| {
+          if is_integer(value) || is_string(value) {
+            number = to_int(value) ?? null
+            if number != null {
+              attrs = push(attrs, {"key": key, "value": {"intValue": to_string(number)}})
+            }
+          }
+        }
+
+        . = {
+          "resourceLogs": [{
+            "resource": {
+              "attributes": [
+                {"key": "service.name", "value": {"stringValue": to_string!(.service_name)}}
+              ]
+            },
+            "scopeLogs": [{
+              "scope": {},
+              "logRecords": [{
+                "timeUnixNano": time_ns,
+                "severityNumber": severity_number,
+                "severityText": upcase(level_text),
+                "body": {"stringValue": body_text},
+                "attributes": attrs
+              }]
+            }]
+          }]
+        }
+        VRL
+      )}
+    }
+  },
+  "sinks": {
+    "betterstack_sink": {
+      "auth": {
+        "strategy": "bearer",
+        "token": ${jsonencode(betterstack_token)}
+      },
+      "encoding": {
+        "codec": "json"
+      },
+      "inputs": [
+        "betterstack_envelope"
+      ],
+      "type": "http",
+      "method": "post",
+      "uri": "https://s0000000.eu-nbg-2.betterstackdata.com/"
+    },
+    "posthog_sink": {
+      "type": "opentelemetry",
+      "inputs": [
+        "posthog_envelope"
+      ],
+      "protocol": {
+        "type": "http",
+        "method": "post",
+        "uri": "https://us.i.posthog.com/i/v1/logs",
+        "encoding": {
+          "codec": "otlp"
+        },
+        "auth": {
+          "strategy": "bearer",
+          "token": ${jsonencode(posthog_token)}
+        }
+      }
+    }
+  }
+}

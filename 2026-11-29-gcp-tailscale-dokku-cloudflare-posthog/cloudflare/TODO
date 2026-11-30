@@ -1,0 +1,9 @@
+- [x] update credential references + create new 1p entry (infra/cloudflare/hosts.tf)
+- [x] setup domain records for {zips,geoip}.example.com
+- [x] set zone SSL/TLS encryption mode to "strict" via cloudflare_zone_setting.ssl (infra/cloudflare/zones.tf)
+- [x] setup posthog reverse proxy, maybe posthog does this for us and it shouldn't live in terraform
+- [x] setup sentry proxy? https://docs.sentry.io/platforms/javascript/troubleshooting/#dealing-with-ad-blockers
+- [] bring dokku configuration into this repo and add domains for the zips + geoip [admin]
+- [] create `env-cloudflared` on the dokku host with TUNNEL_TOKEN pulled from the `terraform-generated-cloudflared-tunnel` 1p item, then run cloudflared attached to the uptime dokku network
+- [] confirm the uptime container's dokku service name + port match the tunnel ingress rule (assumed `uptime.web.1:3001`)
+- [] Cloudflare added Beta Python support for Workers (https://developers.cloudflare.com/workers/languages/python/) - see if workers can be rewritten in Python to match the rest of the repo, and whether the raw upload API used by cloudflare_worker_version accepts a Python module directly (it rejects TypeScript because there is no build step)

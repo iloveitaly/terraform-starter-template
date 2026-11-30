@@ -1,0 +1,18 @@
+# Local development CLI config for this provider.
+#
+#
+# With this set, Terraform uses the binary in ./bin for aaronstillwell/dokku
+# and ignores the version constraint / registry download for that provider.
+# Other providers still come from the registry (direct {}).
+#
+# Rebuild after code changes:
+#   go build -o bin/terraform-provider-dokku .
+
+provider_installation {
+  dev_overrides {
+    "aaronstillwell/dokku" = "/absolute/path/to/terraform-provider-dokku/bin"
+  }
+
+  # Keep registry installs for every other provider.
+  direct {}
+}

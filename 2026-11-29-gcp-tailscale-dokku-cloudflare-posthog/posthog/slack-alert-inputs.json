@@ -1,0 +1,154 @@
+{
+  "attachments": {
+    "bytecode_contract": "3e27c521a9196793",
+    "value": [
+      {
+        "blocks": [
+          {
+            "elements": [
+              {
+                "elements": [
+                  {
+                    "style": {
+                      "bold": true
+                    },
+                    "text": "{concat('\u26a0\ufe0f ', event.properties.slack_alert_type == 'Anomaly detected' ? 'Anomaly alert' : 'Insight alert', ' \u2018')}",
+                    "type": "text"
+                  },
+                  {
+                    "style": {
+                      "bold": true
+                    },
+                    "text": "{event.properties.alert_name}",
+                    "type": "link",
+                    "url": "{project.url}/insights/{event.properties.insight_id}/alerts?alert_id={event.properties.alert_id}"
+                  },
+                  {
+                    "style": {
+                      "bold": true
+                    },
+                    "text": "\u2019 triggered",
+                    "type": "text"
+                  }
+                ],
+                "type": "rich_text_section"
+              }
+            ],
+            "type": "rich_text"
+          },
+          {
+            "elements": [
+              {
+                "elements": [
+                  {
+                    "text": "\ud83d\udcc1 Project: ",
+                    "type": "text"
+                  },
+                  {
+                    "text": "{project.name}",
+                    "type": "link",
+                    "url": "{project.url}"
+                  }
+                ],
+                "type": "rich_text_section"
+              }
+            ],
+            "type": "rich_text"
+          },
+          "{event.properties.slack_alert_details ?? {'type': 'section', 'text': {'type': 'plain_text', 'text': substring(event.properties.breaches, 1, 3000)}}}",
+          "{event.properties.slack_alert_timing ?? {'type': 'context', 'elements': [{'type': 'plain_text', 'text': event.timestamp}]}}",
+          "{event.properties.slack_alert_tags ?? {'type': 'divider'}}"
+        ],
+        "color": "#D97706",
+        "fallback": "{concat(event.properties.slack_alert_type == 'Anomaly detected' ? 'Anomaly alert' : 'Insight alert', ' \u2018', event.properties.alert_name, '\u2019 triggered')}"
+      },
+      {
+        "blocks": [
+          "{event.properties.insight_chart_url ? {'type': 'image', 'image_url': event.properties.insight_chart_url, 'alt_text': 'Insight chart'} : {'type': 'divider'}}",
+          {
+            "block_id": "insight_alert_snooze:{event.properties.alert_id}",
+            "elements": [
+              {
+                "text": {
+                  "text": "{event.properties.investigation_notebook_url ? '\ud83d\udd0e View investigation' : '\ud83d\udd0e View alert'}",
+                  "type": "plain_text"
+                },
+                "type": "button",
+                "url": "{event.properties.investigation_notebook_url ? event.properties.investigation_notebook_url : concat(project.url, '/insights/', event.properties.insight_id, '/alerts?alert_id=', event.properties.alert_id, '&utm_source=alert&utm_campaign=alert_check_firing&utm_medium=slack')}"
+              },
+              {
+                "text": {
+                  "text": "\ud83d\udcca View insight",
+                  "type": "plain_text"
+                },
+                "type": "button",
+                "url": "{project.url}/insights/{event.properties.insight_id}?utm_source=alert&utm_campaign=alert_check_firing&utm_medium=slack"
+              },
+              {
+                "action_id": "insight_alert_snooze",
+                "options": [
+                  {
+                    "text": {
+                      "text": "For 1 hour",
+                      "type": "plain_text"
+                    },
+                    "value": "{event.properties.alert_id}|1h"
+                  },
+                  {
+                    "text": {
+                      "text": "For 6 hours",
+                      "type": "plain_text"
+                    },
+                    "value": "{event.properties.alert_id}|6h"
+                  },
+                  {
+                    "text": {
+                      "text": "For 1 day",
+                      "type": "plain_text"
+                    },
+                    "value": "{event.properties.alert_id}|1d"
+                  },
+                  {
+                    "text": {
+                      "text": "For 1 week",
+                      "type": "plain_text"
+                    },
+                    "value": "{event.properties.alert_id}|1w"
+                  },
+                  {
+                    "text": {
+                      "text": "Pick a date & time\u2026",
+                      "type": "plain_text"
+                    },
+                    "value": "{event.properties.alert_id}|custom"
+                  }
+                ],
+                "placeholder": {
+                  "text": "Snooze\u2026",
+                  "type": "plain_text"
+                },
+                "type": "static_select"
+              }
+            ],
+            "type": "actions"
+          }
+        ]
+      }
+    ]
+  },
+  "blocks": {
+    "value": []
+  },
+  "channel": {
+    "value": "C0000000000"
+  },
+  "icon_emoji": null,
+  "slack_workspace": {
+    "value": 100000
+  },
+  "text": {
+    "value": ""
+  },
+  "thread_ts": null,
+  "username": null
+}

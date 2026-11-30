@@ -1,0 +1,11 @@
+#cloud-config
+package_update: true
+packages:
+  - curl
+  - ca-certificates
+
+# cloud-init creates and enables swap, then records it in /etc/fstab for subsequent boots
+# https://docs.cloud-init.io/en/latest/reference/modules.html#mounts
+swap:
+  filename: /swapfile
+  size: 8G

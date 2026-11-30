@@ -1,0 +1,108 @@
+# IMPORTANT: do not `import` this justfile into another, file-level secret references must remain private to this file
+#            This ensures that agents do not have access to these infra secrets when running dev tasks.
+#
+# There's no way to programmatically block import: https://github.com/casey/just/issues/2278
+#
+# mirror the repo-root Justfile shell settings
+# this standalone Justfile has its own shell config
+
+set shell := ["zsh", "-ceuB", "-o", "pipefail", "-o", "extended_glob"]
+set script-interpreter := ["zsh", "-euB", "-o", "pipefail", "-o", "extended_glob"]
+set ignore-comments := true
+set unstable := true
+# preserve variadic argument boundaries when forwarding *args to _tofu
+set lists := true
+
+TOFU_GLOBAL_OPTIONS := ""
+
+# keep the c4a reservation and commitment out of plans while issue #1 is open
+C4A_EXCLUSION_ARGS := "-exclude-file=gcp/c4a-exclusions.txt"
+export TF_CLI_ARGS_plan := env("TF_CLI_ARGS_plan", C4A_EXCLUSION_ARGS)
+export TF_CLI_ARGS_apply := env("TF_CLI_ARGS_apply", C4A_EXCLUSION_ARGS)
+
+# the local Dokku fork supplies app networking and image deployment absent from its registry release
+export TF_CLI_CONFIG_FILE := justfile_directory() + "/dev.tfrc"
+
+# terraform SSH providers use SSH_AUTH_SOCK rather than OpenSSH's IdentityAgent config
+export SSH_AUTH_SOCK := home_directory() + "/Library/Group Containers/2BUA8C4S2C.com.1password/t/agent.sock"
+
+# R2 TF state backend credentials can't come from TF data sources (backend inits first).
+# Export op:// refs; `op run` resolves them for the duration of the tofu process only.
+# other secrets come from the provider, not TF_VAR.
+
+# item "Acme Corp CloudFlare"
+export AWS_ACCESS_KEY_ID := "op://" + env_var("OP_VAULT_UID") + "/cfitemuuid0000000000000001/terraform-state/terraform-state-access-key"
+export AWS_SECRET_ACCESS_KEY := "op://" + env_var("OP_VAULT_UID") + "/cfitemuuid0000000000000001/terraform-state/terraform-state-secret-key"
+
+# item "MyApp Production Cloudflare Account"
+export TF_VAR_CLOUDFLARE_ACCOUNT_ID := "op://" + env_var("OP_VAULT_UID") + "/cfacctuuid0000000000000002/account-id"
+
+# deployment state encryption needs its 1password passphrase before the provider can run
+# item "Acme Corp Terraform Encryption Passphrase"
+export TF_VAR_STATE_ENCRYPTION_PASSPHRASE := "op://" + env_var("OP_VAULT_UID") + "/statepassuuid0000000000003/password"
+
+# required to read 1password items from the correct vault
+
+export TF_VAR_OP_VAULT_UID := env_var("OP_VAULT_UID")
+
+# read only the public field; an ordinary item data source would also persist the SSH private key
+# an ephemeral public-key value cannot populate GCP's persistent SSH metadata
+# item "Acme Corp GCP VM SSH Key"
+export TF_VAR_ADMIN_PUBLIC_KEY := "op://" + env_var("OP_VAULT_UID") + "/appsshkeyuuid0000000000004/public_key"
+
+# the external agent has its own administrator key; resolve only its public half for VM metadata
+# item "Acme Corp GCP Agents SSH KEY"
+export TF_VAR_EXTERNAL_AGENT_ADMIN_PUBLIC_KEY := "op://" + env_var("OP_VAULT_UID") + "/agentsshkeyuuid00000000005/public_key"
+
+# AI and CI should never run terraform/tofu
+@_deny_agents:
+    command -v is-ai-agent >/dev/null || { echo "error: is-ai-agent is required" >&2; exit 1; }
+    if is-ai-agent; then \
+        echo "error: AI should never run terraform" >&2; exit 1; \
+    elif [[ $? != 1 ]]; then \
+        echo "error: is-ai-agent failed" >&2; exit 1; \
+    fi
+    [[ -z ${CI:-} ]] || { echo "error: CI should never run terraform" >&2; exit 1; }
+
+debug: _deny_agents
+    op item list
+
+# preserve argument boundaries for flags, resource addresses, and paths
+[positional-arguments]
+_tofu command *args: _deny_agents
+    @op run -- tofu {{ TOFU_GLOBAL_OPTIONS }} "$@"
+
+# authenticate local Google CLI + ADC when needed, then initialize the shared Terraform root
+[script]
+@setup: _deny_agents
+    has_valid_auth() {
+        gcloud auth print-access-token >/dev/null 2>&1 \
+            && jq -e --arg project "$CLOUDSDK_CORE_PROJECT" '.quota_project_id == $project' "$GOOGLE_APPLICATION_CREDENTIALS" >/dev/null 2>&1 \
+            && gcloud auth application-default print-access-token >/dev/null 2>&1
+    }
+
+    if ! has_valid_auth; then
+        # unset GOOGLE_APPLICATION_CREDENTIALS so gcloud does not prompt while writing ADC to CLOUDSDK_CONFIG
+        env -u GOOGLE_APPLICATION_CREDENTIALS gcloud auth login "$CLOUDSDK_CORE_ACCOUNT" --update-adc --force
+        gcloud auth application-default set-quota-project "$CLOUDSDK_CORE_PROJECT"
+    fi
+
+    just _tofu init
+
+# upgrade tofu + providers, this will most likely cause infrastructure changes
+upgrade: _deny_agents
+    mise upgrade --bump opentofu
+    gcloud components update --quiet
+    just _tofu init -upgrade
+
+# apply terraform
+apply *args: (_tofu "apply" args)
+
+# view terraform output
+output:
+    @just _tofu output -json | jq -C .
+
+# opentofu repl, helpful for inspecting
+play: (_tofu "console")
+
+lint: (_tofu "validate") (_tofu "fmt")

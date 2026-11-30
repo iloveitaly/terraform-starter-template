@@ -1,0 +1,48 @@
+# IMPORTANT: do not `import` this justfile into another, file-level secret references must remain private to this file
+#            This ensures that agents do not have access to these infra secrets when running dev tasks.
+#
+# mirror root Justfile shell settings (this justfile is intentionally standalone)
+set shell := ["zsh", "-ceuB", "-o", "pipefail", "-o", "extended_glob"]
+set script-interpreter := ["zsh", "-euB", "-o", "pipefail", "-o", "extended_glob"]
+set ignore-comments := true
+
+TOFU_GLOBAL_OPTIONS := ""
+
+# Export op:// refs; `op run` resolves them for the duration of the tofu process only.
+export TF_VAR_CLOUDFLARE_API_KEY := "op://" + env_var("OP_VAULT_UID") + "/MyApp Cloudflare/global-api-key"
+export TF_VAR_CLOUDFLARE_ACCOUNT_ID := "op://" + env_var("OP_VAULT_UID") + "/MyApp Cloudflare/account"
+export TF_VAR_OP_VAULT_UID := env_var("OP_VAULT_UID")
+
+# AI and CI should never run terraform/tofu
+@_deny_agents:
+    ! is-ai-agent || { echo "error: AI should never run terraform ($(is-ai-agent -o name))" >&2; exit 1; }
+    [[ -z ${CI:-} ]] || { echo "error: CI should never run terraform" >&2; exit 1; }
+
+debug: _deny_agents
+    op item list
+
+_tofu +args: _deny_agents
+    @op run -- tofu {{ TOFU_GLOBAL_OPTIONS }} {{ args }}
+
+# setup tofu providers
+setup: (_tofu "init")
+
+# plan terraform changes
+plan: (_tofu "plan")
+
+# upgrade tofu + providers, this will most likely cause infrastructure changes
+upgrade: _deny_agents
+    mise upgrade --bump opentofu
+    just _tofu init -upgrade
+
+# apply terraform
+apply: (_tofu "apply")
+
+# view terraform output
+output:
+    @just _tofu output -json | jq -C .
+
+# opentofu repl, helpful for inspecting
+play: (_tofu "console")
+
+lint: (_tofu "validate") (_tofu "fmt")

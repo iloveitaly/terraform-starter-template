@@ -1,0 +1,3 @@
+# auth for the google workspace configuration
+impersonation-config.json
+service-account.json

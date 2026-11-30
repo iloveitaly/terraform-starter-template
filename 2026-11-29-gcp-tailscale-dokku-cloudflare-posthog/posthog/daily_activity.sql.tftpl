@@ -1,0 +1,64 @@
+WITH
+    calendar AS (
+        -- the oldest chart day needs 34 days of baseline history plus two preceding checks
+        SELECT addDays(today(), -toInt(number) - 1) AS day
+        FROM numbers(66)
+    ),
+    page_viewers AS (
+        SELECT toDate(timestamp) AS day, uniq(person_id) AS viewers
+        FROM events
+        WHERE event = '$pageview'
+            AND timestamp >= (SELECT min(day) FROM calendar)
+            AND timestamp < today()
+            AND {filters}
+        GROUP BY day
+    ),
+    weekly_activity AS (
+        SELECT
+            calendar.day AS day,
+            avg(coalesce(page_viewers.viewers, 0)) OVER (
+                ORDER BY calendar.day ROWS BETWEEN 6 PRECEDING AND CURRENT ROW
+            ) AS average_dau
+        FROM calendar
+        LEFT JOIN page_viewers ON calendar.day = page_viewers.day
+    ),
+    previous_weeks AS (
+        SELECT
+            day,
+            average_dau,
+            arraySort([
+                lagInFrame(average_dau, 7) OVER lookback,
+                lagInFrame(average_dau, 14) OVER lookback,
+                lagInFrame(average_dau, 21) OVER lookback,
+                lagInFrame(average_dau, 28) OVER lookback
+            ]) AS sorted_weekly_averages
+        FROM weekly_activity
+        WINDOW lookback AS (ORDER BY day ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+    ),
+    daily_checks AS (
+        SELECT
+            day,
+            average_dau,
+            (sorted_weekly_averages[2] + sorted_weekly_averages[3]) / 2 AS baseline_dau,
+            baseline_dau > 0 AND average_dau < baseline_dau * ${baseline_floor} AS below_baseline
+        FROM previous_weeks
+    ),
+    notifications AS (
+        SELECT
+            day,
+            average_dau,
+            baseline_dau,
+            -- alert on the second low day so a sustained dip produces one notification
+            if(below_baseline AND lagInFrame(below_baseline, 1) OVER checks
+                AND NOT lagInFrame(below_baseline, 2) OVER checks, 1, 0) AS alert_signal
+        FROM daily_checks
+        WINDOW checks AS (ORDER BY day ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)
+    )
+SELECT
+    day,
+    round(average_dau, 1) AS average_dau,
+    round(baseline_dau, 1) AS baseline_dau,
+    alert_signal
+FROM notifications
+WHERE day >= addDays(today(), -30)
+ORDER BY day

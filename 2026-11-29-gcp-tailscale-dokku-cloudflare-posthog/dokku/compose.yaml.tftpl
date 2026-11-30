@@ -1,0 +1,81 @@
+name: ${stack_name}
+
+x-auto-update: &auto-update
+  com.centurylinklabs.watchtower.enable: "true"
+  com.centurylinklabs.watchtower.scope: ${stack_name}
+
+services:
+  geoip:
+    image: ghcr.io/observabilitystack/geoip-api:latest
+    container_name: ${stack_name}-geoip
+    restart: unless-stopped
+    labels: *auto-update
+    # bind to host loopback so the host-networked cloudflared container can reach this service
+    ports:
+      - "127.0.0.1:${geoip_port}:${geoip_port}"
+    networks:
+      application:
+        aliases: [geoip.web.${internal_tld}]
+
+  zipcodes:
+    image: ghcr.io/iloveitaly/zip-code-database:latest
+    container_name: ${stack_name}-zipcodes
+    restart: unless-stopped
+    labels: *auto-update
+    ports:
+      - "127.0.0.1:${zipcodes_port}:${zipcodes_port}"
+    networks:
+      application:
+        aliases: [zipcodes.web.${internal_tld}]
+
+  cloudflared:
+    image: cloudflare/cloudflared:latest
+    container_name: ${stack_name}-cloudflared
+    restart: unless-stopped
+    labels: *auto-update
+    # host networking reaches Dokku's Caddy proxy from 127.0.0.1 so Caddy trusts X-Forwarded-For by default
+    network_mode: host
+    user: "${tunnel_token_owner}"
+    command: [tunnel, --no-autoupdate, run, --token-file, ${tunnel_token_file}]
+    volumes:
+      - type: bind
+        source: ${tunnel_token_file}
+        target: ${tunnel_token_file}
+        read_only: true
+        bind:
+          create_host_path: false
+
+  watchtower:
+    image: nickfedor/watchtower:latest
+    container_name: ${stack_name}-watchtower
+    restart: unless-stopped
+    labels: *auto-update
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    environment:
+      TZ: UTC
+      # poll away from the hour boundary to avoid GHCR's shared rate-limit resets
+      WATCHTOWER_SCHEDULE: "0 17 4 * * *"
+      WATCHTOWER_LABEL_ENABLE: "true"
+      WATCHTOWER_SCOPE: ${stack_name}
+      WATCHTOWER_CLEANUP: "true"
+      WATCHTOWER_ROLLING_RESTART: "true"
+
+  docker-image-cleanup:
+    image: ghcr.io/iloveitaly/docker-image-cleanup:v0.2.0@sha256:91aaf9b593877431f5878cf37b07e693014f49b8a3ae22e4dc6175519be4b501
+    container_name: ${stack_name}-docker-image-cleanup
+    restart: unless-stopped
+    network_mode: none
+    environment:
+      # TODO remove --dry-run once the upstream cleaner can protect Dokku source tags
+      TARGET_REPOS: "--dry-run myapp"
+      TZ: UTC
+      # give Watchtower's updates time to finish
+      SCHEDULE: "47 4 * * *"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+
+networks:
+  application:
+    name: ${network_name}
+    external: true
